@@ -1,9 +1,10 @@
-image: registry.invalid/model-release-gate:0.1.0
+image: registry.invalid/model-release-gate:0.2.0
 evidence:
   configMap: approved-replay
   sha256: ""
 promotion:
   enabled: false
+  fullTrafficWindows: 1
   stable: answer-v1
   candidate: answer-v2
   route: answer

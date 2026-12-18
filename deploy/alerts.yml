@@ -3,7 +3,7 @@ groups:
     rules:
       - alert: ModelReleaseLockStalled
         expr: kube_httproute_release_locked == 1
-        for: 12m
+        for: 25m
         labels: {severity: page}
         annotations:
           summary: "Inspect model release owner and route weights before retrying"

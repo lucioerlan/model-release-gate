@@ -1,0 +1,29 @@
+apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: answer-v2
+  annotations:
+    serving.kserve.io/deploymentMode: Standard
+    release.example.org/digest: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+spec:
+  predictor:
+    minReplicas: 2
+    maxReplicas: 6
+    containers:
+      - name: kserve-container
+        image: registry.invalid/answer:replace-with-evaluated-image
+        ports:
+          - containerPort: 8080
+            protocol: TCP
+        readinessProbe:
+          httpGet: {port: 8080, path: /ready}
+          periodSeconds: 5
+        resources:
+          requests: {cpu: "1", memory: 2Gi}
+          limits: {cpu: "2", memory: 4Gi}
+        securityContext:
+          runAsNonRoot: true
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: ["ALL"]}
+          seccompProfile: {type: RuntimeDefault}

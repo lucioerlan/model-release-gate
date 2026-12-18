@@ -1,0 +1,30 @@
+# Decision model and concurrency
+
+## Evidence boundary
+
+One JSON file contains two release fingerprints and at least 200 unique paired cases. See [the generator](../examples/replay.py). Each fingerprint identifies an immutable release manifest covering the model weights, serving image, prompt version and retrieval configuration. A trusted build process must bind that manifest to the matching KServe annotation. The rollout checks the declared identity and has no ability to attest weights loaded in memory.
+
+The evaluator accepts a maximum of 900,000 bytes. It rejects repeated keys, unknown fields, empty references, missing privacy labels and nonpositive timings or costs. Match the SHA-256 of the exact file bytes, including the trailing newline. Restrict evidence publication and digest selection to different principals. A digest supplied alongside arbitrary inputs offers no provenance on its own.
+
+## Paired quality and cost
+
+For each of the standard and restricted segments, require at least 50 items. Count exact matches and losses independently. A loss means an old match and a new miss on the same key. Divide each count by the number of cases in the segment. A corrected baseline error cannot cancel a loss.
+
+For a proportion p from n cases, use Wilson bounds with z = 1.96.
+
+~~~text
+center = (p + z² / (2n)) / (1 + z² / n)
+width  = z × sqrt(p(1-p)/n + z²/(4n²)) / (1 + z² / n)
+~~~
+
+The candidate accuracy lower bound must reach 90%. The loss upper bound must stay at or below 8%. A flagged disclosure blocks the release. The bounds describe individual sampled proportions. They assume independent cases and carry no simultaneous coverage guarantee across segments. Split repeated conversations by source before creating evidence. Track evaluator drift outside this gate.
+
+Cost uses sums of integer microdollars over identical cases. The maximum increase is 5%. The empirical p95 uses the nearest rank on integer microseconds with a 10% increase limit. Neither economic limit adjusts for sampling variance. Rerun unstable benchmarks with a predeclared sample plan.
+
+## Ownership and failure boundaries
+
+Argo executes independent evaluations. A promotion worker rechecks both against the pinned replay. The route owner transitions from idle to workflow UID and back to idle. Each patch tests resourceVersion, owner and both original backend references. The sample and promotion steps reject changes in the KServe resource UIDs or generations. The route must have a single parent reporting Accepted and ResolvedRefs at the current generation.
+
+Kubernetes cannot transact across three separate resources. A deployment can race with the final check. Freeze predictor mutations during a rollout and exclude this route's managed fields from GitOps reconciliation. RBAC scopes patch access to one route. Admission policy must constrain which fields may change and who can submit workflows with the release account.
+
+Prometheus observation starts 150 seconds after route acknowledgement and repeats 125 seconds later. Two-minute queries require at least 100 estimated requests, an error ratio at most 1%, p95 at most 1.2 seconds and recent series. These are absolute service guardrails. Missing series fail closed. They cannot detect a silently missing subset of replicas, so monitor scrape coverage separately.

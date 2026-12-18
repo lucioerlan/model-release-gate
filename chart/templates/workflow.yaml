@@ -1,0 +1,90 @@
+{{- $name := printf "%s-gate" .Release.Name }}
+{{- $sha := .Values.evidence.sha256 }}
+{{- if and .Values.promotion.enabled (not (regexMatch "^[a-f0-9]{64}$" $sha)) }}
+{{- fail "promotion requires a pinned replay SHA-256" }}
+{{- end }}
+{{- if and .Values.promotion.enabled (not (regexMatch "@sha256:[a-f0-9]{64}$" .Values.image)) }}
+{{- fail "promotion requires an image digest" }}
+{{- end }}
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: {{ $name }}
+spec:
+  entrypoint: release
+  activeDeadlineSeconds: 1200
+  parallelism: 2
+  serviceAccountName: {{ $name }}
+  automountServiceAccountToken: true
+  podMetadata:
+    labels:
+      release-gate: {{ $name }}
+  podSpecPatch: |
+    terminationGracePeriodSeconds: 150
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    fsGroup: 65532
+    seccompProfile: {type: RuntimeDefault}
+  volumes:
+    - name: evidence
+      configMap:
+        name: {{ .Values.evidence.configMap | quote }}
+{{- if .Values.promotion.enabled }}
+    - name: metrics-ca
+      configMap:
+        name: {{ .Values.promotion.trustConfigMap | quote }}
+{{- end }}
+  templates:
+    - name: release
+      dag:
+        failFast: false
+        tasks:
+          - {name: quality, template: quality}
+          - {name: economics, template: economics}
+{{- if .Values.promotion.enabled }}
+          - name: promote
+            depends: "quality.Succeeded && economics.Succeeded"
+            template: promote
+{{- end }}
+{{- range $stage := list "quality" "economics" "promote" }}
+{{- if or (ne $stage "promote") $.Values.promotion.enabled }}
+    - name: {{ $stage }}
+      container:
+        image: {{ $.Values.image | quote }}
+        command: ["python", "-m"]
+{{- if eq $stage "promote" }}
+        args: ["gate.rollout"]
+        env:
+          - {name: NAMESPACE, value: {{ $.Release.Namespace | quote }}}
+          - {name: OWNER, value: "{{ "{{workflow.uid}}" }}"}
+          - {name: ROUTE, value: {{ $.Values.promotion.route | quote }}}
+          - {name: STABLE, value: {{ $.Values.promotion.stable | quote }}}
+          - {name: CANDIDATE, value: {{ $.Values.promotion.candidate | quote }}}
+          - {name: METRICS_HOST, value: {{ $.Values.promotion.metricsHost | quote }}}
+          - {name: REPLAY_SHA, value: {{ $sha | quote }}}
+{{- else }}
+        args:
+          - gate.evidence
+          - /evidence/replay.json
+          - --scope
+          - {{ $stage }}
+{{- if $sha }}
+          - --sha
+          - {{ $sha | quote }}
+{{- end }}
+{{- end }}
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: {drop: ["ALL"]}
+        resources:
+{{ toYaml $.Values.resources | indent 10 }}
+        volumeMounts:
+          - {name: evidence, mountPath: /evidence, readOnly: true}
+{{- if eq $stage "promote" }}
+          - {name: metrics-ca, mountPath: /trust, readOnly: true}
+{{- end }}
+{{- end }}
+{{- end }}

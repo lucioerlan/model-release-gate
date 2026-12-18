@@ -1,0 +1,22 @@
+image: registry.invalid/model-release-gate:0.1.0
+evidence:
+  configMap: approved-replay
+  sha256: ""
+promotion:
+  enabled: false
+  stable: answer-v1
+  candidate: answer-v2
+  route: answer
+  metricsHost: metrics.monitoring.svc:8443
+  trustConfigMap: metrics-ca
+network:
+  # Set to the actual control-plane endpoints for your CNI before use.
+  apiCidr: 192.0.2.1/32
+  apiPorts: [443, 6443]
+  metricsNamespace: monitoring
+  metricsPort: 8443
+  metricsPodLabels:
+    app.kubernetes.io/name: metrics-proxy
+resources:
+  requests: {cpu: 50m, memory: 64Mi}
+  limits: {cpu: 500m, memory: 192Mi}

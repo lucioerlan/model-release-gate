@@ -1,0 +1,17 @@
+groups:
+  - name: release-gate
+    rules:
+      - alert: ModelReleaseLockStalled
+        expr: kube_httproute_release_locked == 1
+        for: 12m
+        labels: {severity: page}
+        annotations:
+          summary: "Inspect model release owner and route weights before retrying"
+      - alert: ModelReleaseErrorRatio
+        expr: |
+          (sum by(namespace,service,digest) (rate(release_requests_total{outcome="error"}[5m]))
+          / sum by(namespace,service,digest) (rate(release_requests_total[5m]))) > 0.01
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: "Model error ratio exceeds one percent"

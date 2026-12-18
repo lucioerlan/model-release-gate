@@ -1,0 +1,77 @@
+{{- $name := printf "%s-gate" .Release.Name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [workflowtaskresults]
+    verbs: [create, patch]
+{{- if .Values.promotion.enabled }}
+  - apiGroups: [serving.kserve.io]
+    resources: [inferenceservices]
+    verbs: [get]
+    resourceNames: [{{ .Values.promotion.stable | quote }}, {{ .Values.promotion.candidate | quote }}]
+  - apiGroups: [gateway.networking.k8s.io]
+    resources: [httproutes]
+    verbs: [get, patch]
+    resourceNames: [{{ .Values.promotion.route | quote }}]
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    namespace: {{ .Release.Namespace }}
+    name: {{ $name }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+spec:
+  podSelector:
+    matchLabels:
+      release-gate: {{ $name }}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+    - to:
+        - ipBlock:
+            cidr: {{ .Values.network.apiCidr | quote }}
+      ports:
+      {{- range .Values.network.apiPorts }}
+        - {protocol: TCP, port: {{ . }}}
+      {{- end }}
+{{- if .Values.promotion.enabled }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.network.metricsNamespace }}
+          podSelector:
+            matchLabels:
+{{ toYaml .Values.network.metricsPodLabels | indent 14 }}
+      ports:
+        - {protocol: TCP, port: {{ .Values.network.metricsPort }}}
+{{- end }}

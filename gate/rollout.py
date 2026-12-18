@@ -145,9 +145,14 @@ def run():
     require(owner != "idle" and names[0] != names[1], "invalid identity")
     require(re.fullmatch(r"[a-z0-9.-]+(:[0-9]+)?", env["METRICS_HOST"]), "invalid metrics host")
     route_path = f"/apis/gateway.networking.k8s.io/v1/namespaces/{namespace}/httproutes/{route_name}"
+
+    def identity(name, key):
+        path = f"/apis/serving.kserve.io/v1beta1/namespaces/{namespace}/inferenceservices/{name}"
+        return ready(api(path), doc[key])
+
     def identities():
-        return tuple(ready(api(f"/apis/serving.kserve.io/v1beta1/namespaces/{namespace}/inferenceservices/{n}"),
-                           doc[key]) for n, key in zip(names, ["baseline", "candidate"]))
+        return identity(names[0], "baseline"), identity(names[1], "candidate")
+
     services = identities()
     original = api(route_path)
     uid = original["metadata"]["uid"]
@@ -201,9 +206,13 @@ def run():
         if obj["metadata"]["annotations"][OWNER] == owner:
             actual = tuple(x["weight"] for x in obj["spec"]["rules"][0]["backendRefs"])
             require(actual in (SAMPLE, FULL), "unexpected rollback state")
+            # A failed candidate must never block recovery. An untrusted stable
+            # destination requires human intervention while the lock is held.
+            require(identity(names[0], "baseline") == services[0], "rollback target changed")
             api(route_path, plan(obj, names, actual, START, owner, owner))
             log("rollback_requested", owner=owner)
             wait_ready(START, owner)
+            require(identity(names[0], "baseline") == services[0], "rollback target changed")
             stable = current()
             require(accepted(stable), "rollback acceptance changed")
             api(route_path, plan(stable, names, START, START, owner, "idle"))

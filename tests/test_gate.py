@@ -122,6 +122,7 @@ class TransactionTest(unittest.TestCase):
             (1, "ownership", [150, 125, 150]),
             (1, "backend", [150, 125, 150]),
             (1, "identity", [150, 125, 150]),
+            (1, "stable", [150, 125, 150]),
         ]
         for count, fail, delays in scenarios:
             with self.subTest(count=count, fail=fail):
@@ -134,10 +135,9 @@ class TransactionTest(unittest.TestCase):
                 refs = route["spec"]["rules"][0]["backendRefs"]
                 writes = []
                 observed = []
-                generation = 1
+                generations = {"a": 1, "b": 1}
 
                 def sample(*_):
-                    nonlocal generation
                     self.assertEqual(route["metadata"]["annotations"][OWNER], "owner-a")
                     observed.append(tuple(r["weight"] for r in refs))
                     if fail == len(observed):
@@ -148,13 +148,15 @@ class TransactionTest(unittest.TestCase):
                         if fail == "backend":
                             refs[0]["name"] = "other-predictor"
                         if fail == "identity":
-                            generation += 1
+                            generations["b"] += 1
+                        if fail == "stable":
+                            generations["a"] += 1
 
                 def fake_api(path, ops=None):
                     if "/inferenceservices/" in path:
                         name = path.split("/")[-1]
                         digest = doc["baseline" if name == "a" else "candidate"]
-                        return {"metadata": {"uid": name, "generation": generation,
+                        return {"metadata": {"uid": name, "generation": generations[name],
                                              "annotations": {rollout.DIGEST: digest}},
                                 "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
                     if ops:
@@ -189,7 +191,7 @@ class TransactionTest(unittest.TestCase):
                 expected_writes = [(SAMPLE, "owner-a")]
                 if len(delays) > 2:
                     expected_writes.append((FULL, "owner-a"))
-                if fail in ("ownership", "backend"):
+                if fail in ("ownership", "backend", "stable"):
                     # No further mutation of foreign or reconfigured routes.
                     self.assertEqual(writes, expected_writes)
                     continue

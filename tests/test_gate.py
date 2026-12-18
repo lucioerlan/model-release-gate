@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from examples.replay import fixture
 from gate.evidence import assess, read
@@ -69,6 +70,26 @@ class CutoverTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             observe("metrics", "models", "b", "candidate")
 
+    def test_consistent_metric_snapshot_and_stale_histogram(self):
+        for bucket_age in (8, 31):
+            with self.subTest(bucket_age=bucket_age):
+                values = iter([200, 1, .8, 7, 8, bucket_age])
+
+                def metrics(url, **kwargs):
+                    parameters = parse_qs(urlsplit(url).query)
+                    self.assertEqual(parameters["time"], ["1200"])
+                    return {"status": "success", "data": {"resultType": "vector",
+                            "result": [{"value": [1200, str(next(values))]}]}}
+
+                with (patch("gate.rollout.fetch", side_effect=metrics),
+                      patch("gate.rollout.time.time", return_value=1200.1),
+                      patch("gate.rollout.log")):
+                    if bucket_age > 30:
+                        with self.assertRaisesRegex(ValueError, "outside envelope"):
+                            observe("metrics", "models", "b", "candidate")
+                    else:
+                        observe("metrics", "models", "b", "candidate")
+
 
 class TransactionTest(unittest.TestCase):
     """Simulate the controller boundary. No cluster or metrics endpoint is required."""
@@ -86,6 +107,7 @@ class TransactionTest(unittest.TestCase):
                              {"name": "a-predictor", "port": 80, "weight": 100},
                              {"name": "b-predictor", "port": 80, "weight": 0}]}]}}
                 refs = route["spec"]["rules"][0]["backendRefs"]
+                writes = []
 
                 def fake_api(path, ops=None):
                     if "/inferenceservices/" in path:
@@ -101,6 +123,7 @@ class TransactionTest(unittest.TestCase):
                         self.assertEqual(ops[2]["value"], refs)
                         refs[0]["weight"], refs[1]["weight"] = ops[3]["value"], ops[4]["value"]
                         meta["annotations"][OWNER] = ops[5]["value"]
+                        writes.append((tuple(ref["weight"] for ref in refs), meta["annotations"][OWNER]))
                         meta["resourceVersion"] = str(int(meta["resourceVersion"]) + 1)
                     return deepcopy(route)
 
@@ -121,3 +144,5 @@ class TransactionTest(unittest.TestCase):
                         rollout.run()
                 self.assertEqual(tuple(r["weight"] for r in refs), expected)
                 self.assertEqual(route["metadata"]["annotations"][OWNER], "idle")
+                self.assertEqual(writes, [(SAMPLE, "owner-a"), (expected, "owner-a"),
+                                          (expected, "idle")])

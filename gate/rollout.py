@@ -84,7 +84,11 @@ def accepted(route):
 
 def ready(svc, digest):
     meta = svc["metadata"]
-    flags = {x["type"]: x["status"] for x in svc["status"]["conditions"]}
+    status = svc["status"]
+    generation = meta["generation"]
+    require(status.get("observedGeneration", generation) == generation, "predictor status stale")
+    flags = {x["type"]: x["status"] for x in status["conditions"]
+             if x.get("observedGeneration", generation) == generation}
     require(not meta.get("deletionTimestamp") and meta["annotations"][DIGEST] == digest
             and flags.get("Ready") == "True", "unready or mismatched predictor")
     return meta["uid"], meta["generation"]
@@ -92,15 +96,17 @@ def ready(svc, digest):
 
 def observe(host, namespace, candidate, digest):
     selector = f'namespace="{namespace}",service="{candidate}",digest="{digest}"'
+    # Freeze one evaluation instant for every query in this window.
+    instant = int(time.time())
     def query(expr):
-        params = urllib.parse.urlencode({"query": expr})
+        params = urllib.parse.urlencode({"query": expr, "time": instant})
         result = fetch("https://" + host + "/api/v1/query?" + params, ca="/trust/ca.crt")
         require(result["status"] == "success" and not result.get("warnings")
                 and result["data"]["resultType"] == "vector", "metrics query failed")
         [series] = result["data"]["result"]
         ts, value = series["value"]
         value = float(value)
-        require(math.isfinite(value) and abs(time.time()-float(ts)) < 30, "invalid metrics")
+        require(math.isfinite(value) and abs(instant-float(ts)) < 1, "invalid metrics")
         return value
     def delta(extra):
         return query("sum(increase(release_requests_total{" + selector + extra + "}[2m]))")
@@ -108,10 +114,16 @@ def observe(host, namespace, candidate, digest):
     errors = delta(',outcome="error"')
     latency = query("histogram_quantile(0.95, sum by (le) (rate(release_duration_seconds_bucket{" +
                     selector + "}[2m])))")
-    age = query("max(time() - timestamp(release_requests_total{" + selector + "}))")
+    ages = []
+    for series in ('release_requests_total{' + selector + ',outcome="ok"}',
+                   'release_requests_total{' + selector + ',outcome="error"}',
+                   'release_duration_seconds_bucket{' + selector + '}'):
+        ages.append(query("max(time() - timestamp(" + series + "))"))
+    age = max(ages)
     log("window", requests=count, errors=errors, p95_seconds=latency, age_seconds=age)
     require(count >= 100 and 0 <= errors <= count * .01 and 0 <= latency <= 1.2
-            and 0 <= age <= 30, "canary outside envelope")
+            and min(ages) >= 0 and age <= 30 and 0 <= time.time() - instant < 30,
+            "canary outside envelope")
 
 
 def run():
@@ -156,6 +168,9 @@ def run():
         for seconds in (150, 125):
             time.sleep(seconds)
             require(services == identities(), "service drift")
+            obj = current()
+            plan(obj, names, SAMPLE, SAMPLE, owner, owner)
+            require(accepted(obj), "sample route no longer accepted")
             observe(env["METRICS_HOST"], namespace, names[1], doc["candidate"])
         obj = current()
         require(accepted(obj), "stale acceptance")
@@ -171,9 +186,10 @@ def run():
         if obj["metadata"]["annotations"][OWNER] == owner:
             actual = tuple(x["weight"] for x in obj["spec"]["rules"][0]["backendRefs"])
             require(actual in (SAMPLE, FULL), "unexpected rollback state")
-            api(route_path, plan(obj, names, actual, START, owner, "idle"))
+            api(route_path, plan(obj, names, actual, START, owner, owner))
             log("rollback_requested", owner=owner)
-            wait_ready(START, "idle")
+            wait_ready(START, owner)
+            api(route_path, plan(current(), names, START, START, owner, "idle"))
             log("rolled_back", owner=owner)
         else:
             log("no_owned_route", owner=owner)

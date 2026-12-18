@@ -94,12 +94,37 @@ class CutoverTest(unittest.TestCase):
 class TransactionTest(unittest.TestCase):
     """Simulate the controller boundary. No cluster or metrics endpoint is required."""
 
+    def test_window_count_rejected_before_reading_evidence(self):
+        from gate import rollout
+
+        for invalid in ("", "0", "4", "-1", "1.5", "true", "01"):
+            with (self.subTest(value=invalid),
+                  patch.dict(rollout.os.environ, {"FULL_TRAFFIC_WINDOWS": invalid}),
+                  patch.object(rollout, "read") as evidence,
+                  patch.object(rollout, "api") as api):
+                with self.assertRaisesRegex(ValueError, "window count"):
+                    rollout.run()
+                evidence.assert_not_called()
+                api.assert_not_called()
+
     def test_ownership_through_cutover_and_failed_sampling(self):
         from copy import deepcopy
         from gate import rollout
 
-        for fail, expected in [(False, FULL), (True, START)]:
-            with self.subTest(fail=fail):
+        scenarios = [
+            # Full windows, failing observation (one-based), observed delays.
+            (1, None, [150, 125, 150]),
+            (2, None, [150, 125, 150, 125]),
+            (3, None, [150, 125, 150, 125, 125]),
+            (1, 1, [150]),
+            (1, 3, [150, 125, 150]),
+            (2, 4, [150, 125, 150, 125]),
+            (1, "ownership", [150, 125, 150]),
+            (1, "backend", [150, 125, 150]),
+            (1, "identity", [150, 125, 150]),
+        ]
+        for count, fail, delays in scenarios:
+            with self.subTest(count=count, fail=fail):
                 doc = fixture()
                 route = {"metadata": {"uid": "route-1", "namespace": "models",
                                       "resourceVersion": "1", "annotations": {OWNER: "idle"}},
@@ -108,12 +133,28 @@ class TransactionTest(unittest.TestCase):
                              {"name": "b-predictor", "port": 80, "weight": 0}]}]}}
                 refs = route["spec"]["rules"][0]["backendRefs"]
                 writes = []
+                observed = []
+                generation = 1
+
+                def sample(*_):
+                    nonlocal generation
+                    self.assertEqual(route["metadata"]["annotations"][OWNER], "owner-a")
+                    observed.append(tuple(r["weight"] for r in refs))
+                    if fail == len(observed):
+                        raise ValueError("bad window")
+                    if len(observed) == 3:
+                        if fail == "ownership":
+                            route["metadata"]["annotations"][OWNER] = "owner-b"
+                        if fail == "backend":
+                            refs[0]["name"] = "other-predictor"
+                        if fail == "identity":
+                            generation += 1
 
                 def fake_api(path, ops=None):
                     if "/inferenceservices/" in path:
                         name = path.split("/")[-1]
                         digest = doc["baseline" if name == "a" else "candidate"]
-                        return {"metadata": {"uid": name, "generation": 1,
+                        return {"metadata": {"uid": name, "generation": generation,
                                              "annotations": {rollout.DIGEST: digest}},
                                 "status": {"conditions": [{"type": "Ready", "status": "True"}]}}
                     if ops:
@@ -128,21 +169,33 @@ class TransactionTest(unittest.TestCase):
                     return deepcopy(route)
 
                 env = dict(REPLAY_SHA="fixture", NAMESPACE="models", STABLE="a", CANDIDATE="b",
-                           ROUTE="answer", OWNER="owner-a", METRICS_HOST="metrics")
+                           ROUTE="answer", OWNER="owner-a", METRICS_HOST="metrics",
+                           FULL_TRAFFIC_WINDOWS=str(count))
                 with (patch.dict(rollout.os.environ, env),
                       patch.object(rollout, "api", side_effect=fake_api),
                       patch.object(rollout, "read", return_value=(doc, "fixture")),
                       patch.object(rollout, "accepted", return_value=True),
                       patch.object(rollout, "log"),
-                      patch.object(rollout.time, "sleep"),
+                      patch.object(rollout.time, "sleep") as pause,
                       patch.object(rollout.signal, "signal"),
-                      patch.object(rollout, "observe", side_effect=ValueError if fail else None)):
+                      patch.object(rollout, "observe", side_effect=sample)):
                     if fail:
                         with self.assertRaises(ValueError):
                             rollout.run()
                     else:
                         rollout.run()
+                self.assertEqual([call.args[0] for call in pause.call_args_list], delays)
+                self.assertEqual(observed, ([SAMPLE, SAMPLE] + [FULL] * count)[:len(delays)])
+                expected_writes = [(SAMPLE, "owner-a")]
+                if len(delays) > 2:
+                    expected_writes.append((FULL, "owner-a"))
+                if fail in ("ownership", "backend"):
+                    # No further mutation of foreign or reconfigured routes.
+                    self.assertEqual(writes, expected_writes)
+                    continue
+                if fail:
+                    expected_writes.append((START, "owner-a"))
+                expected = START if fail else FULL
                 self.assertEqual(tuple(r["weight"] for r in refs), expected)
                 self.assertEqual(route["metadata"]["annotations"][OWNER], "idle")
-                self.assertEqual(writes, [(SAMPLE, "owner-a"), (expected, "owner-a"),
-                                          (expected, "idle")])
+                self.assertEqual(writes, expected_writes + [(expected, "idle")])

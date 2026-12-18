@@ -1,5 +1,9 @@
 {{- $name := printf "%s-gate" .Release.Name }}
 {{- $sha := .Values.evidence.sha256 }}
+{{- $windows := toString .Values.promotion.fullTrafficWindows }}
+{{- if not (regexMatch "^[123]$" $windows) }}
+{{- fail "promotion.fullTrafficWindows must be 1, 2 or 3" }}
+{{- end }}
 {{- if and .Values.promotion.enabled (not (regexMatch "^[a-f0-9]{64}$" $sha)) }}
 {{- fail "promotion requires a pinned replay SHA-256" }}
 {{- end }}
@@ -12,7 +16,7 @@ metadata:
   name: {{ $name }}
 spec:
   entrypoint: release
-  activeDeadlineSeconds: 1200
+  activeDeadlineSeconds: 2400
   parallelism: 2
   serviceAccountName: {{ $name }}
   automountServiceAccountToken: true
@@ -20,7 +24,7 @@ spec:
     labels:
       release-gate: {{ $name }}
   podSpecPatch: |
-    terminationGracePeriodSeconds: 150
+    terminationGracePeriodSeconds: 330
   securityContext:
     runAsNonRoot: true
     runAsUser: 65532
@@ -62,6 +66,7 @@ spec:
           - {name: ROUTE, value: {{ $.Values.promotion.route | quote }}}
           - {name: STABLE, value: {{ $.Values.promotion.stable | quote }}}
           - {name: CANDIDATE, value: {{ $.Values.promotion.candidate | quote }}}
+          - {name: FULL_TRAFFIC_WINDOWS, value: {{ $windows | quote }}}
           - {name: METRICS_HOST, value: {{ $.Values.promotion.metricsHost | quote }}}
           - {name: REPLAY_SHA, value: {{ $sha | quote }}}
 {{- else }}

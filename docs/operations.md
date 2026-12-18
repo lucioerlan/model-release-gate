@@ -35,8 +35,15 @@ Set the image registry, namespace and API CIDR before running the commands. Pref
 | API patch conflict | Read owner, UID, generation, route conditions and weights. Wait for any active owner. |
 | Missing monitoring data | Check proxy certificate, labels, scrape age, histogram buckets and error zero initialization. |
 | Worker lost, lock stalled or ambiguous PATCH response | Stop other writers and inspect actual Gateway routing and audit events before changing ownership. |
-| Full cutover acknowledged | Verify backend traffic independently. Keep the prior model deployed until the rollback window closes. |
+| Full cutover acknowledged | Inspect the observing events for stage `full`. Keep the prior model serving until `promoted` or `rolled_back`. |
+| Stable predictor changed | Stop competing reconcilers. Check the original baseline digest, generation and readiness before manually restoring traffic. |
 
 For manual recovery, verify the original stable digest and readiness first. Confirm the writer is gone and record the current route object. Build a JSON Patch with tests for its UID, resourceVersion, owner and ordered backend list. Replace the two weights with 100 and 0, then set the owner to idle in the same transaction. Review the patch with another operator and use `kubectl patch httproute answer --type=json --patch-file=recovery.local.json` in the correct namespace. A rejected test requires a fresh inspection. Verify current-generation acceptance, stable request counters and candidate traffic falling to zero.
 
 The worker attempts rollback during handled failures. Hard termination and loss of API connectivity can prevent cleanup. There is no automatic lock expiry. A successful release leaves the original backend order at 0 and 100. For the next release, prepare a reviewed route update that places the current serving version first at 100 and the next candidate second at zero.
+
+## Timing and capacity
+
+The sample phase waits 275 seconds in total. One full-load window adds 150 seconds. Each additional window adds 125 seconds. Allow for route propagation, metrics queries and predictor checks on top of these waits. The default workflow deadline is 40 minutes with a 330-second pod termination grace period for recovery. The lock alert waits 25 minutes. Hard timeouts and API outages can still leave an owned route.
+
+Both predictors must have enough capacity for the entire request volume during this period. Reserve resources for the overlap and include them in deployment cost estimates. Check the workflow log for `cutover_acknowledged`, the numbered `observing` events and the final release of ownership before scaling down either deployment.

@@ -4,6 +4,7 @@ evidence:
   sha256: ""
 promotion:
   enabled: false
+  fullTrafficWindows: 1
   stable: answer-v1
   candidate: answer-v2
   route: answer

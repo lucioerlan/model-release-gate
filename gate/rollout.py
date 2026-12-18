@@ -126,8 +126,14 @@ def observe(host, namespace, candidate, digest):
             "canary outside envelope")
 
 
+def full_windows(value):
+    require(value in ("1", "2", "3"), "invalid full-traffic window count")
+    return int(value)
+
+
 def run():
     env = os.environ
+    windows = full_windows(env.get("FULL_TRAFFIC_WINDOWS", "1"))
     doc, sha = read("/evidence/replay.json", env["REPLAY_SHA"])
     result = assess(doc, sha)
     log("evidence", **result)
@@ -139,9 +145,14 @@ def run():
     require(owner != "idle" and names[0] != names[1], "invalid identity")
     require(re.fullmatch(r"[a-z0-9.-]+(:[0-9]+)?", env["METRICS_HOST"]), "invalid metrics host")
     route_path = f"/apis/gateway.networking.k8s.io/v1/namespaces/{namespace}/httproutes/{route_name}"
+
+    def identity(name, key):
+        path = f"/apis/serving.kserve.io/v1beta1/namespaces/{namespace}/inferenceservices/{name}"
+        return ready(api(path), doc[key])
+
     def identities():
-        return tuple(ready(api(f"/apis/serving.kserve.io/v1beta1/namespaces/{namespace}/inferenceservices/{n}"),
-                           doc[key]) for n, key in zip(names, ["baseline", "candidate"]))
+        return identity(names[0], "baseline"), identity(names[1], "candidate")
+
     services = identities()
     original = api(route_path)
     uid = original["metadata"]["uid"]
@@ -158,27 +169,36 @@ def run():
                 return
             time.sleep(5)
         raise RuntimeError("route controller timeout")
+
+    def verified(weights):
+        require(services == identities(), "service drift")
+        obj = current()
+        plan(obj, names, weights, weights, owner, owner)
+        require(accepted(obj), "route no longer accepted")
+        return obj
+
+    def monitor(stage, weights, count):
+        for index in range(1, count + 1):
+            # A new stage gets its own propagation allowance and complete window.
+            time.sleep(150 if index == 1 else 125)
+            verified(weights)
+            log("observing", stage=stage, window=index, windows=count, owner=owner)
+            observe(env["METRICS_HOST"], namespace, names[1], doc["candidate"])
+        # Fence traffic changes against drift during the last metrics call.
+        return verified(weights)
+
     patch = plan(original, names, START, SAMPLE, "idle", owner)
     log("starting", owner=owner, route_uid=uid)
     try:
         api(route_path, patch)
         wait_ready(SAMPLE, owner)
         log("sampling", owner=owner)
-        # Isolate two complete two-minute windows after propagation.
-        for seconds in (150, 125):
-            time.sleep(seconds)
-            require(services == identities(), "service drift")
-            obj = current()
-            plan(obj, names, SAMPLE, SAMPLE, owner, owner)
-            require(accepted(obj), "sample route no longer accepted")
-            observe(env["METRICS_HOST"], namespace, names[1], doc["candidate"])
-        obj = current()
-        require(accepted(obj), "stale acceptance")
-        api(route_path, plan(obj, names, SAMPLE, FULL, owner, owner))
+        sampled = monitor("sample", SAMPLE, 2)
+        api(route_path, plan(sampled, names, SAMPLE, FULL, owner, owner))
         wait_ready(FULL, owner)
-        require(services == identities(), "service drift")
-        # Preserve the lock until the full cutover has been acknowledged.
-        api(route_path, plan(current(), names, FULL, FULL, owner, "idle"))
+        log("cutover_acknowledged", owner=owner, windows=windows)
+        full = monitor("full", FULL, windows)
+        api(route_path, plan(full, names, FULL, FULL, owner, "idle"))
         log("promoted", owner=owner)
     except BaseException:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -186,10 +206,16 @@ def run():
         if obj["metadata"]["annotations"][OWNER] == owner:
             actual = tuple(x["weight"] for x in obj["spec"]["rules"][0]["backendRefs"])
             require(actual in (SAMPLE, FULL), "unexpected rollback state")
+            # A failed candidate must never block recovery. An untrusted stable
+            # destination requires human intervention while the lock is held.
+            require(identity(names[0], "baseline") == services[0], "rollback target changed")
             api(route_path, plan(obj, names, actual, START, owner, owner))
             log("rollback_requested", owner=owner)
             wait_ready(START, owner)
-            api(route_path, plan(current(), names, START, START, owner, "idle"))
+            require(identity(names[0], "baseline") == services[0], "rollback target changed")
+            stable = current()
+            require(accepted(stable), "rollback acceptance changed")
+            api(route_path, plan(stable, names, START, START, owner, "idle"))
             log("rolled_back", owner=owner)
         else:
             log("no_owned_route", owner=owner)

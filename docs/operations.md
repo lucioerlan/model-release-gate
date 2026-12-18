@@ -6,7 +6,7 @@ Use a dedicated namespace with Argo Workflows installed, namespace-scoped workfl
 
 ~~~sh
 export NS=model-serving
-export IMAGE=registry.example.org/platform/release-gate:0.1.0
+export IMAGE=registry.example.org/platform/release-gate:0.2.0
 docker build -t "$IMAGE" .
 docker push "$IMAGE"
 python examples/replay.py pass > replay.local.json
